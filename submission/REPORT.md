@@ -70,9 +70,67 @@ Kiểm tra sau khi dọn:
 
 ## Phần tự chọn hoặc lỗi còn gặp
 
-Không làm L4. Các lỗi gặp khi chạy trên Windows (Git Bash) và cách xử lý:
+### L4 · Phát hành và quay lui `v1 → v2 → v1`
+
+Chạy ở một lượt riêng sau khi đã nộp core (ngày 2026-12-01, cùng lab `day16-2a202603376`, `us-east-1`, cùng IAM user `day16-admin`). Secret đang chờ xóa được khôi phục bằng `aws secretsmanager restore-secret` như hướng dẫn trong `aws/README.md`, sau đó chạy lần lượt:
+
+```bash
+./aws/lab.sh deploy v1 && ./aws/lab.sh verify
+./aws/lab.sh deploy v2 && ./aws/lab.sh verify
+./aws/lab.sh deploy v1 && ./aws/lab.sh verify   # quay lui
+./aws/lab.sh logs
+```
+
+| Bước | `version` trong `verify` | `request_id` | `chat_ok` trong CloudWatch |
+| --- | --- | --- | --- |
+| 1 · deploy `v1` | `v1` | `314f21e815a44cc7908ada837c741ee2` | `version=v1 latency_ms=3454 tool_calls=1` |
+| 2 · deploy `v2` | `v2` | `e4e34ce1d6954729b96c455dd1d1fc7a` | `version=v2 latency_ms=2582 tool_calls=1` |
+| 3 · quay lui `v1` | `v1` | `acc0ce7ea8de4ad4b46a44e2346d0db2` | `version=v1 latency_ms=2591 tool_calls=1` |
+
+Kết quả `verify` sau khi quay lui và `GET /version`:
+
+```text
+DAY16_SMOKE {"status": "ok", "version": "v1", "model": "gpt-4.1-mini", "provider": "openai", "request_id": "acc0ce7ea8de4ad4b46a44e2346d0db2", "reply": "Theo ghi chú Day 16, triển khai chatbot trên cloud gồm các bước sau: Lưu trữ hình ảnh chatbot trong ECR, lập lịch dịch vụ bằng ECS, sử dụng Fargate cung cấp tài nguyên tính toán, và nhận logs qua CloudWatch."}
+{"version":"v1","provider":"openai","model":"gpt-4.1-mini"}
+```
+
+CloudWatch (`/ecs/day16-2a202603376`) cho thấy mỗi lần deploy ECS thay task mới, task sau khởi động với đúng release:
+
+```text
+2026-12-01T16:56:07Z ecs/chatbot/0507335469ce4d1a8f805165decc2929 agent_ready version=v1 provider=openai model=gpt-4.1-mini
+2026-12-01T16:57:25Z ecs/chatbot/0507335469ce4d1a8f805165decc2929 chat_ok request_id=314f21e815a44cc7908ada837c741ee2 version=v1 latency_ms=3454 tool_calls=1
+2026-12-01T16:59:37Z ecs/chatbot/1554f77b2c6c4b45882cd7ce1e4e5e3d agent_ready version=v2 provider=openai model=gpt-4.1-mini
+2026-12-01T17:01:23Z ecs/chatbot/1554f77b2c6c4b45882cd7ce1e4e5e3d chat_ok request_id=e4e34ce1d6954729b96c455dd1d1fc7a version=v2 latency_ms=2582 tool_calls=1
+2026-12-01T17:02:55Z ecs/chatbot/eb645fdb73a145c395fe9c6fd1b79663 agent_ready version=v1 provider=openai model=gpt-4.1-mini
+2026-12-01T17:04:40Z ecs/chatbot/eb645fdb73a145c395fe9c6fd1b79663 chat_ok request_id=acc0ce7ea8de4ad4b46a44e2346d0db2 version=v1 latency_ms=2591 tool_calls=1
+```
+
+Nhận xét:
+
+- Quay lui chỉ cần `deploy v1`: tag `v1` vẫn còn trên ECR (tag bất biến), nên script không build lại mà lấy lại đúng digest của `v1` và cập nhật stack. Task definition mới trỏ tới `…/day16-2a202603376@sha256:68ac4e9c…53f3`, ECS rolling update sang task mới.
+- `v2` không đổi mã nguồn, nên image build ra có cùng digest `sha256:68ac4e9c…53f3` với `v1` (build tái lập được). Khác biệt giữa hai release nằm ở tham số `Release` của stack, được đưa vào container qua biến `APP_VERSION`. Vì vậy trường `version` và dòng `agent_ready` đổi theo release, còn digest giữ nguyên.
+
+Dọn sau L4: `./aws/lab.sh destroy` và xóa lại secret.
+
+```text
+cleanup_ok lab=day16-2a202603376
+```
+
+```json
+{
+    "ARN": "arn:aws:secretsmanager:us-east-1:XXXXXXXXXXXX:secret:day16/day16-2a202603376/llm-api-key/openai-5rhrsF",
+    "Name": "day16/day16-2a202603376/llm-api-key/openai",
+    "DeletionDate": "2027-01-01T00:07:41.718000+07:00"
+}
+```
+
+Kiểm tra sau khi dọn: stack `does not exist`, ECR repo `RepositoryNotFound`, ECS cluster `INACTIVE`, 0 log group `/ecs/day16...`.
+
+### Lỗi gặp khi chạy trên Windows (Git Bash) và cách xử lý
 
 - `create-secret` báo `Unable to load paramfile file:///tmp/...`: AWS CLI bản Windows không đọc được đường dẫn `/tmp` của Git Bash. Đặt `TMPDIR` sang thư mục Windows và dùng một wrapper đổi tham số `file:///...` sang đường dẫn Windows bằng `cygpath -m`. Không sửa script của lab.
 - `verify` lần đầu báo `URLError`/timeout: IP công khai đổi từ lúc deploy, nên Security Group chặn. Lấy lại IP, chạy lại `deploy v1` (không build lại image vì tag đã có trên ECR, chỉ cập nhật rule), sau đó verify thành công.
 - `verify` in lỗi `UnicodeEncodeError`: console Windows dùng `cp1252`, không in được tiếng Việt. Đặt `PYTHONIOENCODING=utf-8`.
 - `logs` báo log group sai định dạng: Git Bash tự đổi `/ecs/...` thành đường dẫn thư mục. Đặt `MSYS_NO_PATHCONV=1`.
+- (L4) Docker Desktop treo, `docker version` không phản hồi: khởi động lại Docker Desktop và distro WSL `docker-desktop`.
+- (L4) Lần `deploy v1` đầu tiên lại báo `Unable to load paramfile file:///d/...`: wrapper AWS CLI không được dùng vì thư mục của nó được thêm vào `PATH` dưới dạng `C:/...`, dấu `:` làm hỏng `PATH`. Đổi sang dạng `/c/...` rồi chạy lại. Stack chưa được tạo ở lần lỗi nên không phải dọn gì thêm.
